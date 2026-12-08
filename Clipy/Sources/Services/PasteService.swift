@@ -52,7 +52,10 @@ final class PasteService {
 
 // MARK: - Copy
 extension PasteService {
-    func paste(with clip: CPYClip, capturedFlags: NSEvent.ModifierFlags? = nil, targetBundleIdentifier: String? = nil) {
+    /// Writes the clip to the pasteboard and applies the modifier actions (plain text, delete).
+    /// Returns true when Cmd+V should follow. Call it before activating the target: remote desktop
+    /// clients (Jump Desktop) send the pasteboard to the remote side on activation.
+    func copyForPasting(_ clip: CPYClip, capturedFlags: NSEvent.ModifierFlags? = nil) -> Bool {
         do {
             let clipData = try SQLiteClipStore.shared.decodedClipData(for: clip)
             // Use caller-captured flags when available (async paste fires with stale currentEvent).
@@ -69,29 +72,27 @@ extension PasteService {
             guard isPastePlainText || isPasteAndDeleteHistory || isDeleteHistory else {
                 copyToPasteboard(with: clipData, asPlainText: pastesPlainText)
                 AppEnvironment.current.clipService.reorderAfterPasting(clip)
-                paste(targetBundleIdentifier: targetBundleIdentifier)
-                return
+                return true
             }
 
-            // Increment change count for don't copy paste item
-            if isPasteAndDeleteHistory {
-                AppEnvironment.current.clipService.incrementChangeCount()
-            }
             // Paste history
+            var shouldPaste = false
             if isPastePlainText {
                 copyToPasteboard(with: clipData, asPlainText: pastesPlainText)
                 AppEnvironment.current.clipService.reorderAfterPasting(clip)
-                paste(targetBundleIdentifier: targetBundleIdentifier)
+                shouldPaste = true
             } else if isPasteAndDeleteHistory {
                 copyToPasteboard(with: clipData, asPlainText: pastesPlainText)
-                paste(targetBundleIdentifier: targetBundleIdentifier)
+                shouldPaste = true
             }
             // Delete clip
             if isDeleteHistory || isPasteAndDeleteHistory {
                 AppEnvironment.current.clipService.delete(with: clip)
             }
+            return shouldPaste
         } catch {
             lError(error)
+            return false
         }
     }
 
@@ -172,7 +173,8 @@ extension PasteService {
 
 // MARK: - Paste
 extension PasteService {
-    func paste(targetBundleIdentifier: String? = nil) {
+    /// targetApp: the app the paste goes to, when it is being activated for the paste.
+    func paste(targetApp: NSRunningApplication? = nil) {
         guard AppEnvironment.current.defaults.bool(forKey: Preferences.General.inputPasteCommand) else { return }
         // Check Accessibility Permission
         guard AppEnvironment.current.accessibilityService.isAccessibilityEnabled(isPrompt: false) else {
@@ -181,7 +183,7 @@ extension PasteService {
         }
 
         let vKeyCode = Sauce.shared.keyCode(for: .v)
-        let bundleIdentifier = targetBundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let bundleIdentifier = targetApp?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let entered = Date()
         if let app = Self.virtualMachineApp(bundleIdentifier: bundleIdentifier) {
             // Parallels 27 forwards a synthesized Cmd+V to the guest as raw keys and drops
@@ -203,7 +205,7 @@ extension PasteService {
             }
             Self.postPasteCommand(source: source, vKeyCode: vKeyCode)
         }
-        Self.whenReadyForKeys(bundleIdentifier: targetBundleIdentifier, attempt: 1) {
+        Self.whenReadyForKeys(app: targetApp, attempt: 1) {
             guard Self.isRemoteDesktopClient(bundleIdentifier: bundleIdentifier) else {
                 post()
                 return
@@ -240,19 +242,21 @@ extension PasteService {
     /// activation. A Cmd+V arriving in that gap finds no key window and is dropped (the clip is
     /// on the pasteboard but nothing is pasted; seen with Electron apps). Wait until the target
     /// says it is frontmost, then post. Gives up after ~0.5s and posts anyway, as before.
-    private static func whenReadyForKeys(bundleIdentifier: String?,
+    private static func whenReadyForKeys(app: NSRunningApplication?,
                                          attempt: Int,
                                          giveUpAt: Date = Date().addingTimeInterval(readyForKeysMaxWait),
                                          _ post: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 1 ? 0 : readyForKeysPollInterval)) {
+            // The app itself, not a lookup by bundle ID: with several instances running the lookup
+            // could return one that never becomes active, and every paste would wait the full time.
             guard Date() < giveUpAt,
-                  let bundleIdentifier = bundleIdentifier,
-                  let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first,
+                  let app = app,
+                  !app.isTerminated,
                   !app.isActive || isHandlingKeys(app) == false else {
                 post()
                 return
             }
-            whenReadyForKeys(bundleIdentifier: bundleIdentifier, attempt: attempt + 1, giveUpAt: giveUpAt, post)
+            whenReadyForKeys(app: app, attempt: attempt + 1, giveUpAt: giveUpAt, post)
         }
     }
 

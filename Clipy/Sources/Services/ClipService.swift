@@ -75,10 +75,6 @@ final class ClipService {
         SQLiteClipStore.shared.touchClip(clip)
     }
 
-    func incrementChangeCount() {
-        cachedChangeCount.accept(cachedChangeCount.value + 1)
-    }
-
     /// Runs a pasteboard write of our own so that the polling never records it as a new copy.
     func writeToPasteboardWithoutRecording(_ write: () -> Void) {
         changeCountLock.lock(); defer { changeCountLock.unlock() }

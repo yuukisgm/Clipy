@@ -1339,8 +1339,11 @@ final class ClipSearchPanelController: NSObject {
         // after the target app activates (activation event overwrites currentEvent).
         let capturedFlags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
 
+        // Write the pasteboard before the target is activated, as for snippets (see pasteSnippetToApp).
+        guard AppEnvironment.current.pasteService.copyForPasting(clip, capturedFlags: capturedFlags) else { return }
+
         guard let targetApp = focusOwnTargetWindow() ? nil : targetApp else {
-            AppEnvironment.current.pasteService.paste(with: clip, capturedFlags: capturedFlags)
+            AppEnvironment.current.pasteService.paste()
             return
         }
 
@@ -1351,9 +1354,7 @@ final class ClipSearchPanelController: NSObject {
             guard !fired else { return }
             fired = true
             if let t = token { NSWorkspace.shared.notificationCenter.removeObserver(t); token = nil }
-            AppEnvironment.current.pasteService.paste(with: clip,
-                                                       capturedFlags: capturedFlags,
-                                                       targetBundleIdentifier: targetApp.bundleIdentifier)
+            AppEnvironment.current.pasteService.paste(targetApp: targetApp)
         }
 
         token = NSWorkspace.shared.notificationCenter.addObserver(
@@ -1382,7 +1383,7 @@ final class ClipSearchPanelController: NSObject {
         }
         // Same route as history clips, so the target's readiness and per-app handling apply.
         let paste = {
-            AppEnvironment.current.pasteService.paste(targetBundleIdentifier: targetApp.bundleIdentifier)
+            AppEnvironment.current.pasteService.paste(targetApp: targetApp)
         }
 
         var token: Any?
